@@ -1,8 +1,11 @@
 name: agora
 
+include:
+  - compose.litellm.yml
+
 services:
   frontend:
-    image: agora_frontend:1.1.3
+    image: tamb2203579/agora_frontend:1.1.3
     container_name: agora_frontend
     build:
       context: .
@@ -12,12 +15,10 @@ services:
     environment:
       BACKEND_INTERNAL_URL: http://backend:5000
       LLM_API_KEY: ${LLM_API_KEY}
-      LLM_BASE_URL: ${COMPOSE_LLM_BASE_URL}
+      LLM_BASE_URL: ${COMPOSE_LLM_BASE_URL:-${LLM_BASE_URL}}
       LLM_MODEL_NAME: ${LLM_MODEL_NAME}
       MONGODB_URI: mongodb://${MONGO_ROOT_USERNAME}:${MONGO_ROOT_PASSWORD}@mongodb:27017/${MONGODB_DB}?authSource=admin
       MONGODB_DB: ${MONGODB_DB}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     depends_on:
       backend:
         condition: service_healthy
@@ -25,9 +26,10 @@ services:
         condition: service_started
     networks:
       - agora_network
+      - llm_network
 
   backend:
-    image: agora_backend:1.1.3
+    image: tamb2203579/agora_backend:1.1.3
     container_name: agora_backend
     build:
       context: .
@@ -38,7 +40,7 @@ services:
     environment:
       FRONTEND_ORIGINS: ${FRONTEND_ORIGINS}
       LLM_API_KEY: ${LLM_API_KEY}
-      LLM_BASE_URL: ${COMPOSE_LLM_BASE_URL}
+      LLM_BASE_URL: ${COMPOSE_LLM_BASE_URL:-${LLM_BASE_URL}}
       LLM_MODEL_NAME: ${LLM_MODEL_NAME}
       LLM_EMBEDDING_MODEL: ${LLM_EMBEDDING_MODEL}
       ZEP_API_KEY: ${ZEP_API_KEY}
@@ -46,8 +48,6 @@ services:
       SIMULATION_MIN_ROUNDS: ${SIMULATION_MIN_ROUNDS:-10}
       SIMULATION_MAX_ROUNDS: ${SIMULATION_MAX_ROUNDS:-50}
       PLANTUML_URL: http://plantuml:8080
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - ./backend/uploads:/app/backend/uploads
     healthcheck:
@@ -58,6 +58,7 @@ services:
       start_period: 30s
     networks:
       - agora_network
+      - llm_network
 
   mongodb:
     image: mongo:9.0
@@ -85,7 +86,7 @@ services:
     container_name: agora_plantuml
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       PLANTUML_SECURITY_PROFILE: SANDBOX
     volumes:
@@ -104,7 +105,7 @@ services:
     container_name: agora_drawio
     restart: unless-stopped
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
     environment:
       DRAWIO_SERVER_URL: /drawio/
     healthcheck:

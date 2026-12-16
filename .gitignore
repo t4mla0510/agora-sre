@@ -45,6 +45,11 @@ backend/logs
 # Backend runtime data (SQLite DB, uploaded files & checkpoints)
 backend/data/
 backend/uploads/
+/litellm_postgres_data/
+/tei_data/
+
+# Legacy standalone proxy checkouts may contain a live PostgreSQL data directory.
+/litellm-proxy/
 
 # Agent configuration
 .claude

@@ -1,0 +1,121 @@
+services:
+  litellm:
+    profiles: [litellm]
+    image: docker.litellm.ai/berriai/litellm:1.106.1
+    container_name: agora_litellm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8092:4000"
+    configs:
+      - source: litellm_config
+        target: /app/config.yaml
+    # Validate credentials at startup so other services can run independently.
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        : "$${LITELLM_MASTER_KEY:?Set LITELLM_MASTER_KEY}"
+        : "$${LITELLM_SALT_KEY:?Set LITELLM_SALT_KEY}"
+        : "$${UI_PASSWORD:?Set LITELLM_DB_PASSWORD}"
+        exec docker/prod_entrypoint.sh --config /app/config.yaml
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:-}
+      DATABASE_URL: postgresql://${LITELLM_DB_USER:-litellm}:${LITELLM_DB_PASSWORD:-}@litellm-db:5432/litellm
+      UI_USERNAME: ${LITELLM_DB_USER:-litellm}
+      UI_PASSWORD: ${LITELLM_DB_PASSWORD:-}
+      REDIS_HOST: litellm-redis
+      REDIS_PORT: 6379
+    depends_on:
+      litellm-db:
+        condition: service_healthy
+      litellm-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "from urllib.request import urlopen; urlopen('http://localhost:4000/health/liveliness', timeout=5).close()"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    networks: [llm_network, litellm_data]
+
+  litellm-db:
+    profiles: [litellm]
+    image: postgres:16
+    container_name: agora_litellm_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${LITELLM_DB_USER:-litellm}
+      POSTGRES_PASSWORD: ${LITELLM_DB_PASSWORD:-}
+      POSTGRES_DB: litellm
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - ./litellm_postgres_data:/var/lib/postgresql/data
+    networks: [litellm_data]
+
+  litellm-redis:
+    profiles: [litellm]
+    image: redis:7-alpine
+    container_name: agora_litellm_redis
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - litellm_redis:/data
+    networks: [litellm_data]
+
+  tei:
+    profiles: [embedding]
+    image: ghcr.io/huggingface/text-embeddings-inference:86-1.8
+    container_name: agora_litellm_tei
+    restart: unless-stopped
+    command: ["--model-id", "${TEI_MODEL_ID:-BAAI/bge-m3}"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    volumes:
+      - ./tei_data:/data
+    networks: [llm_network]
+
+networks:
+  llm_network:
+  litellm_data:
+    internal: true
+
+volumes:
+  litellm_redis:
+
+configs:
+  litellm_config:
+    content: |
+      router_settings:
+        routing_strategy: simple-shuffle
+        allowed_fails: 2
+        num_retries: 2
+        retry_after: 0
+        cooldown_time: 60
+        timeout: 180
+
+      litellm_settings:
+        json_logs: true
+        drop_params: true
+        cache: true
+        cache_params:
+          type: redis
+          ttl: 5
+          namespace: litellm.caching
+
+      general_settings:
+        store_model_in_db: true
+        store_prompts_in_spend_logs: true
+        use_redis_transaction_buffer: true

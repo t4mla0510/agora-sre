@@ -1,7 +1,4 @@
-[submodule "litellm-proxy"]
-	path = litellm-proxy
-	url = https://github.com/tamB2203579/litellm-proxy.git
 [submodule "agora-eval"]
 	path = agora-eval
-	url = https://github.com/tamB2203579/agora-eval
+	url = https://github.com/t4mla0510/agora-eval
 	ignore = untracked
