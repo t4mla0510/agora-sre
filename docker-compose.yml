@@ -5,7 +5,7 @@ include:
 
 services:
   frontend:
-    image: tamb2203579/agora_frontend:1.1.3
+    image: tamb2203579/agora_frontend:1.1.4
     container_name: agora_frontend
     build:
       context: .
@@ -29,7 +29,7 @@ services:
       - llm_network
 
   backend:
-    image: tamb2203579/agora_backend:1.1.3
+    image: tamb2203579/agora_backend:1.1.4
     container_name: agora_backend
     build:
       context: .
