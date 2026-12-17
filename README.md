@@ -11,40 +11,22 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/t4mla0510/agora-sre/releases/latest"><img src="https://img.shields.io/github/v/release/t4mla0510/agora-sre?label=Release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-10B981" alt="Apache 2.0"></a>
   <img src="https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white" alt="Python 3.11">
-  <img src="https://img.shields.io/badge/Flask-000000?logo=flask&logoColor=white" alt="Flask">
+  <img src="https://img.shields.io/badge/Flask-3.1.3-000000?logo=flask&logoColor=white" alt="Flask 3.1.3">
   <img src="https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white" alt="Next.js 16">
   <img src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white" alt="Docker Compose">
 </p>
 
-<p align="center">
-  <a href="#getting-started"><strong>Get started</strong></a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="https://github.com/t4mla0510/agora-sre/issues">Report an issue</a>
-</p>
+## Table of Contents
 
-<details>
-  <summary>Table of Contents</summary>
-  <ol>
-    <li><a href="#about-the-project">About the Project</a></li>
-    <li><a href="#how-it-works">How It Works</a></li>
-    <li><a href="#architecture">Architecture</a></li>
-    <li>
-      <a href="#getting-started">Getting Started</a>
-      <ul>
-        <li><a href="#prerequisites">Prerequisites</a></li>
-        <li><a href="#1-clone-the-repository">Clone the repository</a></li>
-        <li><a href="#2-configure-environment-variables">Configure environment variables</a></li>
-        <li><a href="#3-run-agora">Run Agora</a></li>
-        <li><a href="#4-access">Access</a></li>
-      </ul>
-    </li>
-    <li><a href="#optional-settings">Optional Settings</a></li>
-    <li><a href="#license">License</a></li>
-  </ol>
-</details>
+1. [About the Project](#about-the-project)
+2. [How It Works](#how-it-works)
+3. [Architecture](#architecture)
+4. [Getting Started](#getting-started)
+5. [Optional Settings](#optional-settings)
+6. [License](#license)
 
 ## About the Project
 
@@ -68,16 +50,12 @@ Agora helps analysts trace decisions like this from the project documents throug
 
 ## Getting Started
 
-### Prerequisites
+Both setups require Git and Docker Compose 2.23.1 or newer.
 
-- Git and Docker Compose 2.23.1 or newer
-- A Zep Cloud API key
-- An OpenAI-compatible provider that supports chat and embeddings
-
-| Setup | Runs in Docker | Additional tools |
+| Setup | How it runs | Additional tools |
 | --- | --- | --- |
-| [Docker (recommended)](#docker-recommended) | All five services | None |
-| [Local development](#local-development) | MongoDB, PlantUML and draw.io | Python 3.11, [uv](https://docs.astral.sh/uv/), Node.js 20.12+ and npm |
+| **[Docker](#docker) (recommended)** | Docker runs the entire application. | None |
+| [Local Development](#local-development) | Run Next.js and Flask locally. Docker runs MongoDB, PlantUML and draw.io. | Python 3.11, [uv](https://docs.astral.sh/uv/), Node.js 20.12+ and npm |
 
 ### 1. Clone the repository
 
@@ -87,109 +65,136 @@ cd agora-sre
 cp .env.example .env
 ```
 
-In PowerShell, use `Copy-Item .env.example .env` for the last command.
-
 ### 2. Configure environment variables
 
-Edit the root `.env` file. For the OpenAI example below, replace the two API keys and choose a URL-safe MongoDB password. Keep the other defaults from [`.env.example`](.env.example).
+In `.env`, enter your API keys and choose a URL-safe MongoDB password.
 
 ```dotenv
-LLM_API_KEY=your-openai-api-key
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_MODEL_NAME=gpt-6-luna
-LLM_EMBEDDING_MODEL=text-embedding-3-small
-ZEP_API_KEY=your-zep-api-key
+LLM_API_KEY=your-provider-api-key
+ZEP_API_KEY=your-zep-cloud-api-key
 MONGO_ROOT_PASSWORD=your-mongodb-password
 ```
 
-For another provider, use its API key, base URL and model IDs. Docker and local development share these settings. To use the bundled LiteLLM gateway, see [Optional Settings](#optional-settings).
+To switch providers, update `LLM_BASE_URL`, `LLM_MODEL_NAME` and `LLM_EMBEDDING_MODEL`. To use LiteLLM, see [LiteLLM Gateway](#litellm-gateway).
 
 ### 3. Run Agora
 
-Choose one setup and run its commands from the repository root.
+Choose **one** setup below, then open [Agora](http://localhost:3000).
 
-#### Docker (recommended)
+#### Docker
 
 ```bash
 docker compose up -d --build
 ```
 
-Continue to [Access](#4-access).
-
 #### Local Development
 
-Run Next.js and Flask on your machine. Uncomment `MONGODB_URI` in `.env` and replace the placeholders with your MongoDB username, password and database name.
+Uncomment `MONGODB_URI` in `.env`. With the default username and database, replace `<password>` with the password from step 2.
 
 ```dotenv
-MONGODB_URI=mongodb://<username>:<password>@localhost:27017/<db_name>?authSource=admin
+MONGODB_URI=mongodb://admin:<password>@localhost:27017/agora?authSource=admin
 ```
 
-Install dependencies once.
-
 ```bash
+# First run only
 npm run setup:all
 uv run --directory backend playwright install chromium
-```
 
-Start the supporting services and the development servers.
-
-```bash
+# Start the app
 docker compose up -d mongodb plantuml drawio
 npm run dev
 ```
 
-### 4. Access
-
-- [Agora](http://localhost:3000)
-- [API documentation](http://localhost:5000/apidocs/) (local development only)
+[API documentation](http://localhost:5000/apidocs/) is available during local development.
 
 ## Optional Settings
 
+Skip this section if Agora connects directly to your model provider.
+
+<a id="litellm-gateway"></a>
 <details>
-<summary>LiteLLM Gateway</summary>
+<summary><strong>LiteLLM Gateway</strong> — Manage models and API keys in one dashboard</summary>
 
-The `litellm` profile starts LiteLLM, PostgreSQL and Redis. Keep the Zep Cloud and MongoDB settings from step 2.
+#### First-time setup
 
-1. Uncomment the LiteLLM and PostgreSQL settings in `.env`. Choose a master key starting with `sk-`, a separate random salt and a URL-safe database password. Keep the salt stable.
-2. Update the local URL and the Docker override.
+**1. Configure the gateway.** In `.env`, uncomment the LiteLLM and PostgreSQL settings. Keep your MongoDB and Zep Cloud settings unchanged.
 
-   ```dotenv
-   LLM_BASE_URL=http://localhost:8092/v1
-   COMPOSE_LLM_BASE_URL=http://litellm:4000/v1
-   ```
+| Variable | What to set |
+| --- | --- |
+| `LITELLM_MASTER_KEY` | A random secret starting with `sk-` |
+| `LITELLM_SALT_KEY` | A separate random secret. Keep it unchanged after setup. |
+| `LITELLM_DB_USER`, `LITELLM_DB_PASSWORD` | A username and URL-safe password for PostgreSQL and the dashboard |
 
-3. Start the gateway.
+Set both URLs so Agora can reach LiteLLM from your machine or from Docker.
 
-   ```bash
-   docker compose --profile litellm up -d litellm
-   ```
+```dotenv
+LLM_BASE_URL=http://localhost:8092/v1
+COMPOSE_LLM_BASE_URL=http://litellm:4000/v1
+```
 
-4. Sign in to the [LiteLLM dashboard](http://127.0.0.1:8092/ui) with `LITELLM_DB_USER` and `LITELLM_DB_PASSWORD`. Register both models using your provider credentials. Match their aliases to `LLM_MODEL_NAME` and `LLM_EMBEDDING_MODEL`.
-5. Create a virtual key for both models and save it as `LLM_API_KEY` in `.env`.
+**2. Start LiteLLM.** Compose also starts PostgreSQL and Redis.
 
-**Docker** — Run `docker compose --profile litellm up -d --build`. To enable the gateway by default on your machine, add `COMPOSE_PROFILES=litellm` to your local `.env`. You can then use `docker compose up -d`.
+```bash
+docker compose --profile litellm up -d litellm
+```
 
-**Local development** — Follow the [local setup](#local-development) and add `litellm` to the supporting services command.
+**3. Connect your models.**
+
+- Sign in to the [LiteLLM dashboard](http://127.0.0.1:8092/ui) with `LITELLM_DB_USER` and `LITELLM_DB_PASSWORD`.
+- Add your chat and embedding models using your provider credentials. Set `LLM_MODEL_NAME` and `LLM_EMBEDDING_MODEL` in `.env` to their LiteLLM aliases.
+- Create a virtual key with access to both models. Paste it into `LLM_API_KEY` in `.env`.
+
+#### Run Agora with LiteLLM
+
+**Docker**
+
+```bash
+docker compose --profile litellm up -d --build
+```
+
+**Local development** — Complete the [local setup](#local-development) first, then use these commands instead of the standard startup commands.
 
 ```bash
 docker compose --profile litellm up -d mongodb plantuml drawio litellm
 npm run dev
 ```
 
-**Switch back to a direct provider** — Run `docker compose --profile litellm --profile embedding down`. Remove `COMPOSE_PROFILES` and `COMPOSE_LLM_BASE_URL` from `.env`, then restore the provider settings from [step 2](#2-configure-environment-variables).
+To enable LiteLLM by default, add `COMPOSE_PROFILES=litellm` to your local `.env`. You can then omit `--profile litellm` from either command.
+
+#### Switch back to a direct provider
+
+Stop the stack with `docker compose --profile litellm --profile embedding down`. Remove `COMPOSE_PROFILES` and `COMPOSE_LLM_BASE_URL` from `.env`, then restore your [provider URL, API key and model IDs](#2-configure-environment-variables).
 
 </details>
 
 <details>
-<summary>GPU Embeddings</summary>
+<summary><strong>GPU Embeddings</strong> — Run the embedding model on your NVIDIA GPU</summary>
 
-Complete the LiteLLM setup first. On a machine with a compatible NVIDIA GPU, uncomment `TEI_MODEL_ID` in `.env` and choose an embedding model.
+This option runs Text Embeddings Inference (TEI) locally. Your chat model stays unchanged. You need Docker with NVIDIA GPU support and a working [LiteLLM gateway](#litellm-gateway).
+
+1. Uncomment `TEI_MODEL_ID` in `.env` and choose an embedding model, such as `BAAI/bge-m3`.
+2. Start TEI alongside your running gateway.
+
+   ```bash
+   docker compose --profile embedding up -d tei
+   ```
+
+3. In the [LiteLLM dashboard](http://127.0.0.1:8092/ui), point the embedding model at `http://tei:80`. Its alias must match `LLM_EMBEDDING_MODEL`.
+
+#### Start both services together
+
+**Docker**
 
 ```bash
 docker compose --profile litellm --profile embedding up -d
 ```
 
-For local development, append `mongodb plantuml drawio litellm tei` to the command. Configure LiteLLM to use `http://tei:80` for Text Embeddings Inference (TEI).
+**Local development**
+
+```bash
+docker compose --profile litellm --profile embedding up -d mongodb plantuml drawio litellm tei
+npm run dev
+```
 
 To enable both profiles by default, set `COMPOSE_PROFILES=litellm,embedding` in your local `.env`.
 
