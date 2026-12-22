@@ -11,7 +11,6 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     PLAYWRIGHT_BROWSERS_PATH=/opt/playwright \
-    FLASK_DEBUG=false \
     PATH="/app/backend/.venv/bin:${PATH}"
 
 COPY backend/pyproject.toml backend/uv.lock ./

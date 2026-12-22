@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fastapi.testclient import TestClient
+
 from app import create_app
 from app.config import Config
 from app.models.simulation_model import SimulationManager
@@ -373,8 +375,7 @@ def test_get_simulation_requirements_endpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(SimulationManager, "SIMULATIONS_DIR", str(tmp_path / "uploads" / "simulations"))
 
     app = create_app()
-    app.config.update(TESTING=True)
-    with app.test_client() as client:
+    with TestClient(app) as client:
         # Invalid sim_id
         res = client.get("/api/simulation/invalid_id/requirements")
         assert res.status_code == 404
@@ -399,7 +400,7 @@ def test_get_simulation_requirements_endpoint(tmp_path, monkeypatch):
         # Now returns 200 with data
         res = client.get(f"/api/simulation/{sim_id}/requirements")
         assert res.status_code == 200
-        json_data = res.get_json()
+        json_data = res.json()
         assert json_data["success"] is True
         assert json_data["data"]["items"][0]["statement"] == "Test"
 

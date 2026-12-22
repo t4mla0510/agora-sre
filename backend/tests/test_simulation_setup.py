@@ -14,6 +14,8 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
+from fastapi.testclient import TestClient
+
 from app import create_app
 from app.config import Config
 from app.models.project_model import ProjectManager
@@ -1443,7 +1445,7 @@ def test_register_cleanup_survives_a_signal_it_cannot_patch(monkeypatch):
 
 @pytest.fixture()
 def session_client(tmp_path, monkeypatch):
-    """Flask test session_client with isolated project + simulation storage."""
+    """FastAPI test session_client with isolated project + simulation storage."""
     monkeypatch.setattr(Config, "UPLOAD_FOLDER", str(tmp_path / "uploads"))
     monkeypatch.setattr(
         ProjectManager, "PROJECTS_DIR", str(tmp_path / "uploads" / "projects")
@@ -1452,8 +1454,7 @@ def session_client(tmp_path, monkeypatch):
         SimulationManager, "SIMULATIONS_DIR", str(tmp_path / "uploads" / "simulations")
     )
     app = create_app()
-    app.config.update(TESTING=True)
-    with app.test_client() as test_client:
+    with TestClient(app) as test_client:
         yield test_client
 
 
@@ -1474,14 +1475,14 @@ def test_create_and_get(session_client):
     pid = _make_project()
     resp = session_client.post("/api/simulation/create", json={"project_id": pid})
     assert resp.status_code == 201
-    sim = resp.get_json()["data"]
+    sim = resp.json()["data"]
     assert sim["project_id"] == pid
     assert re.match(r"^sim_[0-9a-f]{12}$", sim["simulation_id"])
     assert sim["status"] == "created"
 
     got = session_client.get(f"/api/simulation/{sim['simulation_id']}")
     assert got.status_code == 200
-    body = got.get_json()["data"]
+    body = got.json()["data"]
     assert body["simulation_id"] == sim["simulation_id"]
     assert body["has_config"] is False
     assert body["has_profiles"] is False
@@ -1493,7 +1494,7 @@ def test_create_defaults_graph_id_from_project(session_client):
     project.graph_id = "graph_abc"
     ProjectManager.save_project(project)
     resp = session_client.post("/api/simulation/create", json={"project_id": project.project_id, "graph_id": "graph_other"})
-    assert resp.get_json()["data"]["graph_id"] == "graph_abc"
+    assert resp.json()["data"]["graph_id"] == "graph_abc"
 
 
 def test_get_invalid_and_missing(session_client):
@@ -1507,7 +1508,7 @@ def test_list_simulations(session_client):
     session_client.post("/api/simulation/create", json={"project_id": pid})
     resp = session_client.get("/api/simulation/list")
     assert resp.status_code == 200
-    assert len(resp.get_json()["data"]) == 2
+    assert len(resp.json()["data"]) == 2
 
 
 # ---- Prepare and profiles API ----
@@ -1551,12 +1552,12 @@ def test_config_realtime_round_limits_match_save_validation(session_client, monk
 
     response = session_client.get(f"/api/simulation/{sim_id}/config/realtime")
     assert response.status_code == 200
-    data = response.get_json()["data"]
+    data = response.json()["data"]
     assert data["config"] is None
     assert data["round_limits"] == {"min": minimum, "max": maximum}
 
     _fake_config(sim_id)
-    data = session_client.get(f"/api/simulation/{sim_id}/config/realtime").get_json()["data"]
+    data = session_client.get(f"/api/simulation/{sim_id}/config/realtime").json()["data"]
     assert data["round_limits"] == {"min": minimum, "max": maximum}
 
     for rounds in (minimum, maximum):
@@ -1570,7 +1571,7 @@ def test_config_realtime_round_limits_match_save_validation(session_client, monk
             f"/api/simulation/{sim_id}/config", json={"round_config": {"recommended_rounds": rounds}}
         )
         assert rejected.status_code == 400
-        assert f"between {minimum} and {maximum}" in rejected.get_json()["error"]
+        assert f"between {minimum} and {maximum}" in rejected.json()["error"]
 
 
 @pytest.fixture()
@@ -1586,15 +1587,14 @@ def prepare_client(tmp_path, monkeypatch):
         "app.api.simulation_routes.generate_and_save_config", _fake_config
     )
     app = create_app()
-    app.config.update(TESTING=True)
-    with app.test_client() as test_client:
+    with TestClient(app) as test_client:
         yield test_client
 
 
 def _wait_ready(prepare_client, sim_id, timeout=5.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        body = prepare_client.get(f"/api/simulation/{sim_id}").get_json()["data"]
+        body = prepare_client.get(f"/api/simulation/{sim_id}").json()["data"]
         if body["status"] in ("ready", "failed"):
             return body
         time.sleep(0.05)
@@ -1615,7 +1615,7 @@ def test_prepare_generates_profiles_and_config(prepare_client):
 
     resp = prepare_client.post("/api/simulation/prepare", json={"simulation_id": sim_id})
     assert resp.status_code == 202
-    assert resp.get_json()["data"]["task_id"]
+    assert resp.json()["data"]["task_id"]
 
     body = _wait_ready(prepare_client, sim_id)
     assert body["status"] == "ready"
@@ -1625,9 +1625,9 @@ def test_prepare_generates_profiles_and_config(prepare_client):
     # Profiles endpoints.
     profs = prepare_client.get(f"/api/simulation/{sim_id}/profiles")
     assert profs.status_code == 200
-    assert len(profs.get_json()["data"]) == 3
+    assert len(profs.json()["data"]) == 3
 
-    rt = prepare_client.get(f"/api/simulation/{sim_id}/profiles/realtime").get_json()["data"]
+    rt = prepare_client.get(f"/api/simulation/{sim_id}/profiles/realtime").json()["data"]
     assert rt["count"] == 3
     assert rt["profiles_generated"] is True
 
@@ -1639,7 +1639,7 @@ def test_prepare_is_idempotent_when_ready(prepare_client):
 
     again = prepare_client.post("/api/simulation/prepare", json={"simulation_id": sim_id})
     assert again.status_code == 200
-    assert again.get_json()["data"]["already_prepared"] is True
+    assert again.json()["data"]["already_prepared"] is True
 
 
 def test_profiles_404_before_generation(prepare_client):
@@ -1664,7 +1664,7 @@ def test_run_status_reports_saved_progress(session_client):
         RunState(sim_id, status=RunStatus.RUNNING, total_rounds=7, current_round=3, utterance_count=12, pid=os.getpid())
     )
 
-    data = session_client.get(f"/api/simulation/{sim_id}/run-status").get_json()["data"]
+    data = session_client.get(f"/api/simulation/{sim_id}/run-status").json()["data"]
     assert data["status"] == "running"
     assert data["current_round"] == 3 and data["total_rounds"] == 7
     assert data["utterance_count"] == 12 and data["process_alive"] is False
@@ -1689,7 +1689,7 @@ def test_run_status_reports_consensus_index(session_client):
         RunState(sim_id, status=RunStatus.RUNNING, total_rounds=5, current_round=2, requirements=4, specified=4, confirmed=3)
     )
 
-    data = session_client.get(f"/api/simulation/{sim_id}/run-status").get_json()["data"]
+    data = session_client.get(f"/api/simulation/{sim_id}/run-status").json()["data"]
     assert data["consensus_index"] == 0.75
     assert data["requirements"] == 4
     assert data["specified"] == 4
@@ -1740,7 +1740,7 @@ def test_stop_flags_a_running_meeting_and_pause_routes_are_gone(session_client):
     store = RunStore(SimulationManager.sim_dir(sim_id))
     for path in (f"/api/simulation/{sim_id}/pause", f"/api/simulation/{sim_id}/resume"):
         assert session_client.post(path).status_code == 404
-    # "/pause" and "/resume" now only match GET /<sim_id>, so Flask answers 405 rather than 404.
+    # "/pause" and "/resume" now only match GET /<sim_id>, so FastAPI answers 405 rather than 404.
     for path in ("/api/simulation/pause", "/api/simulation/resume"):
         assert session_client.post(path, json={"simulation_id": sim_id}).status_code in (404, 405)
 
@@ -1761,25 +1761,25 @@ def test_env_endpoints_run_detail_and_db_endpoints(session_client):
     sim_id = SimulationManager.create_simulation(project_id="proj_abcdef123456").simulation_id
 
     env = session_client.post("/api/simulation/env-status", json={"simulation_id": sim_id})
-    assert env.status_code == 200 and env.get_json()["data"]["env_alive"] is False
+    assert env.status_code == 200 and env.json()["data"]["env_alive"] is False
     closed = session_client.post("/api/simulation/close-env", json={"simulation_id": sim_id})
-    assert closed.status_code == 200 and closed.get_json()["data"]["closed"] is True
+    assert closed.status_code == 200 and closed.json()["data"]["closed"] is True
     assert session_client.post("/api/simulation/close-env", json={"simulation_id": sim_id, "timeout": 0}).status_code == 400
     assert session_client.post("/api/simulation/env-status", json={"simulation_id": "sim_000000000000"}).status_code == 404
     assert session_client.post(f"/api/simulation/{sim_id}/close-env").status_code == 404  # path form removed
 
     # The former transcript endpoint now answers as run-status/detail.
     assert session_client.get(f"/api/simulation/{sim_id}/transcript").status_code == 404
-    detail = session_client.get(f"/api/simulation/{sim_id}/run-status/detail?after_rowid=0").get_json()["data"]
+    detail = session_client.get(f"/api/simulation/{sim_id}/run-status/detail?after_rowid=0").json()["data"]
     assert detail == {"simulation_id": sim_id, "utterances": [], "next_rowid": 0}
 
-    posts = session_client.get(f"/api/simulation/{sim_id}/posts").get_json()["data"]
+    posts = session_client.get(f"/api/simulation/{sim_id}/posts").json()["data"]
     assert posts["posts"] == []
 
-    comments = session_client.get(f"/api/simulation/{sim_id}/comments").get_json()["data"]
+    comments = session_client.get(f"/api/simulation/{sim_id}/comments").json()["data"]
     assert comments["comments"] == []
 
-    actions = session_client.get(f"/api/simulation/{sim_id}/actions").get_json()["data"]
+    actions = session_client.get(f"/api/simulation/{sim_id}/actions").json()["data"]
     assert actions["actions"] == []
 
     for path in ("events", "timeline"):

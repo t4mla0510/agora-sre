@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from fastapi.testclient import TestClient
+
 from app import create_app
 from app.config import Config
 from app.models.project_model import ProjectManager, ProjectStatus
@@ -291,8 +293,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr("app.api.graph_routes.GraphBuilderService", _FakeGraphBuilderService)
 
     app = create_app()
-    app.config.update(TESTING=True)
-    with app.test_client() as test_client:
+    with TestClient(app) as test_client:
         yield test_client
 
 
@@ -310,11 +311,11 @@ def test_build_then_fetch_graph(client):
 
     started = client.post("/api/graph/build", json={"project_id": pid})
     assert started.status_code == 202
-    task_id = started.get_json()["data"]["task_id"]
+    task_id = started.json()["data"]["task_id"]
 
     status = {}
     for _ in range(50):
-        status = client.get(f"/api/graph/build/status/{task_id}").get_json()["data"]
+        status = client.get(f"/api/graph/build/status/{task_id}").json()["data"]
         if status["status"] in ("completed", "failed"):
             break
         time.sleep(0.05)
@@ -325,7 +326,7 @@ def test_build_then_fetch_graph(client):
 
     data = client.get(f"/api/graph/data/{pid}")
     assert data.status_code == 200
-    body = data.get_json()["data"]
+    body = data.json()["data"]
     assert body["node_count"] == 2
     assert body["edge_count"] == 1
     assert body["nodes"][0]["attributes"] == {"priority": "High"}
@@ -342,7 +343,7 @@ def test_build_requires_ontology(client):
     project = ProjectManager.create_project(name="No Ontology")
     resp = client.post("/api/graph/build", json={"project_id": project.project_id})
     assert resp.status_code == 400
-    assert resp.get_json()["success"] is False
+    assert resp.json()["success"] is False
 
 
 def test_graph_data_404_before_build(client):

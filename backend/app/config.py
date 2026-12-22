@@ -26,8 +26,8 @@ def _int_env(name: str, default: int) -> int:
 class Config:
     """Application configuration parameters and service defaults."""
 
-    # Flask debugging for developing
-    DEBUG = os.environ.get('FLASK_DEBUG', 'False').lower() == 'true'
+    # Retain FLASK_DEBUG for existing deployments.
+    DEBUG = os.environ.get('BACKEND_DEBUG', os.environ.get('FLASK_DEBUG', 'False')).lower() == 'true'
 
     # Browser origins allowed to call the API (comma-separated).
     FRONTEND_ORIGINS = [
@@ -75,5 +75,5 @@ class Config:
             errors.append("SIMULATION_MIN_ROUNDS must not exceed SIMULATION_MAX_ROUNDS")
         if cls.DEBUG:
             import warnings
-            warnings.warn("Flask DEBUG mode is enabled. Do not use in production.", RuntimeWarning, stacklevel=2)
+            warnings.warn("Backend DEBUG mode is enabled. Do not use in production.", RuntimeWarning, stacklevel=2)
         return errors

@@ -7,6 +7,8 @@ import time
 
 import pytest
 
+from fastapi.testclient import TestClient
+
 from app import create_app
 from app.config import Config
 from app.models.project_model import ProjectManager
@@ -350,18 +352,18 @@ def test_run_and_load_verification_persists_per_version(report_dirs):
 
 def test_verify_endpoints(report_client):
     rid = _completed_report_with_content()
-    assert report_client.get(f"/api/report/{rid}/verify").get_json()["data"] is None  # not run yet
+    assert report_client.get(f"/api/report/{rid}/verify").json()["data"] is None  # not run yet
     started = report_client.post(f"/api/report/{rid}/verify")
     assert started.status_code == 202
-    task_id = started.get_json()["data"]["task_id"]
+    task_id = started.json()["data"]["task_id"]
     deadline = time.time() + 5.0
     while time.time() < deadline:
-        task = report_client.post(f"/api/report/{rid}/verify/status", json={"task_id": task_id}).get_json()["data"]
+        task = report_client.post(f"/api/report/{rid}/verify/status", json={"task_id": task_id}).json()["data"]
         if task["status"] in ("completed", "failed"):
             break
         time.sleep(0.05)
     assert task["status"] == "completed"
-    stored = report_client.get(f"/api/report/{rid}/verify").get_json()["data"]
+    stored = report_client.get(f"/api/report/{rid}/verify").json()["data"]
     assert stored is not None and "metrics" in stored and "findings" in stored
 
 
@@ -638,8 +640,7 @@ def report_client(tmp_path, monkeypatch):
     monkeypatch.setattr(SimulationManager, "SIMULATIONS_DIR", str(tmp_path / "uploads" / "simulations"))
     monkeypatch.setattr("app.api.report_routes.generate_and_save_report", _fake_generate)
     app = create_app()
-    app.config.update(TESTING=True)
-    with app.test_client() as client:
+    with TestClient(app) as client:
         yield client
 
 
@@ -669,7 +670,7 @@ def test_generate_rejects_unknown_standard(report_client):
 def _wait_report_done(report_client, report_id, timeout=5.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        data = report_client.get(f"/api/report/{report_id}/realtime").get_json()["data"]
+        data = report_client.get(f"/api/report/{report_id}/realtime").json()["data"]
         if not data["is_generating"]:
             return data
         time.sleep(0.03)
@@ -680,17 +681,17 @@ def test_generate_then_realtime_and_fetch(report_client):
     sim_id = _finished_sim_id()
     resp = report_client.post("/api/report/generate", json={"simulation_id": sim_id, "standard": "ieee"})
     assert resp.status_code == 202
-    report_id = resp.get_json()["data"]["report_id"]
+    report_id = resp.json()["data"]["report_id"]
 
     data = _wait_report_done(report_client, report_id)
     assert data["status"] == "completed"
     assert "[SRS-X-001]" in data["markdown_content"]
 
     # by-simulation resolves the latest report.
-    by_sim = report_client.get(f"/api/report/by-simulation/{sim_id}").get_json()["data"]
+    by_sim = report_client.get(f"/api/report/by-simulation/{sim_id}").json()["data"]
     assert by_sim["report_id"] == report_id and by_sim["standard"] == "ieee"
 
-    full = report_client.get(f"/api/report/{report_id}").get_json()["data"]
+    full = report_client.get(f"/api/report/{report_id}").json()["data"]
     assert full["status"] == "completed"
     assert full["requirements"][0]["req_id"] == "SRS-X-001"
 
@@ -858,17 +859,17 @@ def test_diagram_api_generate_status_and_list(report_client, monkeypatch):
 
     resp = report_client.post(f"/api/report/{report_id}/diagrams/generate", json={"type": "use_case"})
     assert resp.status_code == 202
-    task_id = resp.get_json()["data"]["task_id"]
+    task_id = resp.json()["data"]["task_id"]
 
     deadline = time.time() + 5.0
     while time.time() < deadline:
         st = report_client.post(f"/api/report/{report_id}/diagrams/generate/status", json={"task_id": task_id})
-        if st.get_json()["data"]["status"] in ("completed", "failed"):
+        if st.json()["data"]["status"] in ("completed", "failed"):
             break
         time.sleep(0.03)
-    assert st.get_json()["data"]["status"] == "completed"
+    assert st.json()["data"]["status"] == "completed"
 
-    diagrams = report_client.get(f"/api/report/{report_id}/diagrams").get_json()["data"]
+    diagrams = report_client.get(f"/api/report/{report_id}/diagrams").json()["data"]
     assert len(diagrams) == 1 and diagrams[0]["type"] == "use_case"
 
 
@@ -887,7 +888,7 @@ def test_update_diagram_saves_drawio_and_svg(report_client):
     resp = report_client.put(f"/api/report/{report_id}/diagrams/diag_000000000000",
                              json={"drawio_xml": "<mxGraphModel/>", "svg": "<svg/>"})
     assert resp.status_code == 200
-    updated = resp.get_json()["data"]
+    updated = resp.json()["data"]
     assert updated["drawio_xml"] == "<mxGraphModel/>" and updated["svg"] == "<svg/>"
     assert ReportManager.get_diagrams(report_id)[0]["svg"] == "<svg/>"
 
@@ -1056,7 +1057,7 @@ def test_export_unsupported_and_generating(report_dirs):
 
 def test_report_rtm_lists_the_diagrams_linked_to_each_requirement(report_client):
     rid = _completed_report_with_content()
-    rtm = report_client.get(f"/api/report/{rid}").get_json()["data"]["rtm"]
+    rtm = report_client.get(f"/api/report/{rid}").json()["data"]["rtm"]
     assert rtm[0]["diagram_ids"] == ["diag_000000000000"]
 
 def test_export_route_md_and_errors(report_client):
@@ -1064,7 +1065,7 @@ def test_export_route_md_and_errors(report_client):
     resp = report_client.get(f"/api/report/{rid}/export?format=md")
     assert resp.status_code == 200
     assert "attachment" in resp.headers.get("Content-Disposition", "")
-    assert b"[SRS-COURTB-001]" in resp.data
+    assert b"[SRS-COURTB-001]" in resp.content
 
     # Unknown version -> 404; PDF -> 200 if Chromium present else 501.
     assert report_client.get(f"/api/report/{rid}/export?format=md&version=99").status_code == 404
