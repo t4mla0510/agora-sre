@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional
 
-from flask import Blueprint, jsonify, request
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
 from app.config import Config
 from app.models.project_model import ProjectManager
@@ -18,11 +19,12 @@ from app.services.persona_generator import get_base_personas
 from app.services.simulation_config_generator import normalize_role, role_group
 from app.services.simulation_continuation import simulation_brief, simulation_graph_id
 from app.utils.logger import get_logger
+from app.utils.request_body import JSON_BODY, OptionalJsonObject
 from app.utils.zep_client import get_zep_client
 
 logger = get_logger(__name__)
 
-agent_bp = Blueprint("agent", __name__, url_prefix="/api/agent")
+router = APIRouter(prefix="/api/agent", tags=["agent"])
 
 DEFAULT_QUICK_LIMIT = 10
 DEFAULT_EDGE_LIMIT = 15
@@ -59,13 +61,7 @@ CONSTRAINT_LABEL_MARKERS = (
 
 def _failure(message: str, status: int):
     """A failed agent tool call."""
-    return jsonify({"success": False, "error": message}), status
-
-
-def _json_body() -> Optional[Dict[str, Any]]:
-    """The request body when it is a JSON object, else None."""
-    data = request.get_json(silent=True)
-    return data if isinstance(data, dict) else None
+    return JSONResponse({"success": False, "error": message}, status_code=status)
 
 
 def _bounded_int(data: Dict[str, Any], field: str, default: int, maximum: int, *, minimum: int = 1) -> int:
@@ -185,8 +181,8 @@ def _constraints(entities: List[Dict[str, Any]], edges: List[Dict[str, Any]]) ->
     }
 
 
-@agent_bp.post("/tools/quick_search")
-def quick_search():
+@router.post("/tools/quick_search", openapi_extra=JSON_BODY)
+def quick_search(data: OptionalJsonObject):
     """One hybrid search of a Zep graph's edges and entities, for a single specific fact.
 
     Body:
@@ -196,7 +192,6 @@ def quick_search():
         include_neighbors: optional boolean, defaults to false; adds the edges one hop
             around the matched entities and edge endpoints
     """
-    data = _json_body()
     if data is None:
         return _failure("A JSON object body is required.", 400)
 
@@ -228,7 +223,7 @@ def quick_search():
     except Exception as error:
         return _graph_failure(error, graph_id, "Quick search")
 
-    return jsonify({
+    return {
         "success": True,
         "data": {
             "graph_id": graph_id,
@@ -239,11 +234,11 @@ def quick_search():
             "neighbors": neighbors,
             "constraints": _constraints(result.entities, result.edges),
         },
-    })
+    }
 
 
-@agent_bp.post("/tools/insight_forge")
-def insight_forge_search():
+@router.post("/tools/insight_forge", openapi_extra=JSON_BODY)
+def insight_forge_search(data: OptionalJsonObject):
     """Deep search: LLM sub-queries, merged results, endpoint entities with their facts and relation chains.
 
     Body:
@@ -252,7 +247,6 @@ def insight_forge_search():
         report_context: optional text about what the answer is for; it and the project's
             simulation requirement steer sub-query generation
     """
-    data = _json_body()
     if data is None:
         return _failure("A JSON object body is required.", 400)
 
@@ -284,7 +278,7 @@ def insight_forge_search():
     except Exception as error:
         return _graph_failure(error, graph_id, "Insight forge")
 
-    return jsonify({
+    return {
         "success": True,
         "data": {
             "graph_id": graph_id,
@@ -298,11 +292,11 @@ def insight_forge_search():
             "relationship_chains": result.relationship_chains,
             "constraints": _constraints(result.entities, result.edges),
         },
-    })
+    }
 
 
-@agent_bp.post("/tools/panorama_search")
-def panorama():
+@router.post("/tools/panorama_search", openapi_extra=JSON_BODY)
+def panorama(data: OptionalJsonObject):
     """Whole-graph view: current and historical facts plus matching entities, ranked by the query.
 
     Body:
@@ -311,7 +305,6 @@ def panorama():
         include_expired: optional boolean, defaults to true
         limit: optional 1-100 facts per list, defaults to 50
     """
-    data = _json_body()
     if data is None:
         return _failure("A JSON object body is required.", 400)
 
@@ -338,7 +331,7 @@ def panorama():
     except Exception as error:
         return _graph_failure(error, graph_id, "Panorama search")
 
-    return jsonify({
+    return {
         "success": True,
         "data": {
             "graph_id": graph_id,
@@ -355,11 +348,11 @@ def panorama():
             },
             "truncated": result.truncated,
         },
-    })
+    }
 
 
-@agent_bp.post("/tools/lookup_meeting_transcript")
-def lookup_meeting_transcript():
+@router.post("/tools/lookup_meeting_transcript", openapi_extra=JSON_BODY)
+def lookup_meeting_transcript(data: OptionalJsonObject):
     """Verbatim meeting statements and their evidence, read from the run's meeting.db.
 
     Body:
@@ -372,7 +365,6 @@ def lookup_meeting_transcript():
         limit: optional 1-500, defaults to 50
         offset: optional, defaults to 0
     """
-    data = _json_body()
     if data is None:
         return _failure("A JSON object body is required.", 400)
 
@@ -427,7 +419,7 @@ def lookup_meeting_transcript():
         offset=offset,
     )
 
-    return jsonify({
+    return {
         "success": True,
         "data": {
             "simulation_id": simulation_id,
@@ -445,4 +437,4 @@ def lookup_meeting_transcript():
             "offset": offset,
             "utterances": [_utterance_payload(utterance) for utterance in utterances],
         },
-    })
+    }

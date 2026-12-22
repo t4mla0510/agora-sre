@@ -1,9 +1,10 @@
-"""Backend entrypoint: Flask dev server when DEBUG is set, waitress otherwise."""
+"""Backend entrypoint: FastAPI on Uvicorn."""
+
+import uvicorn
 
 from app import create_app
 from app.config import Config
 from app.services.report.export import pdf_renderer_available
-from app.services.simulation_runner import SimulationRunner
 from app.utils.logger import get_logger
 
 app = create_app()
@@ -16,10 +17,4 @@ if __name__ == "__main__":
         get_logger(__name__).error(
             "Configuration problem: Chromium is not installed, so PDF export is skipped. Run `uv run playwright install chromium`."
         )
-    # Stop running meetings and record them as stopped when the server shuts down.
-    SimulationRunner.register_cleanup()
-    if Config.DEBUG:
-        app.run(host="0.0.0.0", port=5000, debug=True, use_debugger=False)
-    else:
-        from waitress import serve
-        serve(app, host="0.0.0.0", port=5000, threads=32)
+    uvicorn.run(app, host="0.0.0.0", port=5000, log_level="debug" if Config.DEBUG else "info")

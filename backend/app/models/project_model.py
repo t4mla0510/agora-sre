@@ -272,7 +272,8 @@ class ProjectManager:
         safe_filename = f"{uuid.uuid4().hex[:8]}{ext}"
         file_path = os.path.join(files_dir, safe_filename)
 
-        file_storage.save(file_path)
+        with open(file_path, "wb") as target:
+            shutil.copyfileobj(file_storage, target)
         file_size = os.path.getsize(file_path)
 
         return {

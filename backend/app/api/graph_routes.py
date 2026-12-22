@@ -6,7 +6,8 @@ import re
 import threading
 import traceback
 
-from flask import Blueprint, jsonify, request
+from fastapi import APIRouter, File, Form, UploadFile
+from fastapi.responses import JSONResponse
 from zep_cloud import NotFoundError
 
 from app.config import Config
@@ -22,12 +23,12 @@ from app.services.text_processor import clean_text
 from app.utils.llm_client import LLMResponseError
 from app.utils.locks import KeyedLocks
 from app.utils.logger import get_logger
-from app.utils.request_body import json_object_body
+from app.utils.request_body import JSON_BODY, JsonObject
 from app.utils.zep_client import graph_lifecycle_lock
 
 logger = get_logger(__name__)
 
-graph_bp = Blueprint("graph", __name__, url_prefix="/api/graph")
+router = APIRouter(prefix="/api/graph", tags=["graph"])
 
 # Serializes build claims and completion writes per project within this process.
 _build_locks: KeyedLocks[threading.Lock] = KeyedLocks(threading.Lock)
@@ -79,7 +80,7 @@ def _ensure_no_running_meeting(project) -> None:
 
 def _reused_build_response(project, message: str):
     """202 response pointing the caller at the project's existing build task."""
-    return jsonify({
+    return {
         "success": True,
         "data": {
             "project_id": project.project_id,
@@ -88,7 +89,7 @@ def _reused_build_response(project, message: str):
             "reused": True,
             "message": message,
         },
-    }), 202
+    }
 
 
 def _skip_reason(error: DocumentParserError) -> str:
@@ -116,8 +117,13 @@ def allowed_file(filename: str) -> bool:
     return ext in Config.ALLOWED_EXTENSION
 
 
-@graph_bp.route("/ontology/generate", methods=["POST"])
-def generate_ontology():
+@router.post("/ontology/generate")
+def generate_ontology(
+    simulation_requirement: str = Form(""),
+    project_name: str = Form(""),
+    additional_context: str = Form(""),
+    files: list[UploadFile] | None = File(None),
+):
     """Upload documents and generate an ontology schema for a new project.
 
     Request (multipart/form-data):
@@ -143,22 +149,21 @@ def generate_ontology():
     try:
         logger.info("=== Ontology generation started ===")
 
-        simulation_requirement = (request.form.get("simulation_requirement", "") or "").strip()
-        project_name = (request.form.get("project_name") or "").strip()
-        additional_context = request.form.get("additional_context", "")
+        simulation_requirement = simulation_requirement.strip()
+        project_name = project_name.strip()
 
         if not simulation_requirement:
-            return jsonify({
+            return JSONResponse({
                 "success": False,
                 "error": "A simulation requirement is required.",
-            }), 400
+            }, status_code=400)
 
-        uploaded_files = request.files.getlist("files")
+        uploaded_files = files or []
         if not uploaded_files or all(not f.filename for f in uploaded_files):
-            return jsonify({
+            return JSONResponse({
                 "success": False,
                 "error": "At least one document file is required.",
-            }), 400
+            }, status_code=400)
 
         # Create the project and record the simulation brief.
         project = ProjectManager.create_project(name=project_name or DEFAULT_PROJECT_NAME)
@@ -176,7 +181,7 @@ def generate_ontology():
                 skipped_files.append({"filename": file.filename, "reason": "Unsupported file type."})
                 continue
 
-            file_info = ProjectManager.save_file_to_project(project.project_id, file, file.filename)
+            file_info = ProjectManager.save_file_to_project(project.project_id, file.file, file.filename)
             text = ""
             reason = "No usable text after cleaning."
             try:
@@ -199,11 +204,11 @@ def generate_ontology():
         if not document_texts:
             ProjectManager.delete_project(project.project_id)
             reasons = "; ".join(f"{item['filename']}: {item['reason']}" for item in skipped_files)
-            return jsonify({
+            return JSONResponse({
                 "success": False,
                 "error": f"No supported documents could be processed. {reasons}".strip(),
                 "data": {"skipped_files": skipped_files},
-            }), 400
+            }, status_code=400)
 
         project.total_text_length = len(all_text)
         ProjectManager.save_extracted_text(project.project_id, all_text)
@@ -238,7 +243,7 @@ def generate_ontology():
         ProjectManager.save_project(project)
         logger.info("=== Ontology generation complete === project: %s", project.project_id)
 
-        return jsonify({
+        return {
             "success": True,
             "data": {
                 "project_id": project.project_id,
@@ -251,7 +256,7 @@ def generate_ontology():
                 "skipped_files": skipped_files,
                 "total_text_length": project.total_text_length,
             },
-        })
+        }
 
     except Exception as error:
         provider_status = getattr(error, "status_code", None)
@@ -297,13 +302,12 @@ def generate_ontology():
         payload = {"success": False, "error": public_error}
         if response_data is not None:
             payload["data"] = response_data
-        return jsonify(payload), response_status
+        return JSONResponse(payload, status_code=response_status)
 
 
-@graph_bp.post("/build")
-def build_graph():
+@router.post("/build", status_code=202, openapi_extra=JSON_BODY)
+def build_graph(data: JsonObject):
     """Serialize build claims for the same project within this process."""
-    data = json_object_body()
     project_id = str(data.get("project_id") or "").strip()
     if not ProjectManager.is_valid_project_id(project_id):
         return _build_graph_impl(data)
@@ -317,31 +321,31 @@ def _build_graph_impl(data: dict):
         logger.info("=== Starting knowledge graph build ===")
 
         if not Config.ZEP_API_KEY:
-            return jsonify({
+            return JSONResponse({
                 "success": False,
                 "error": "ZEP_API_KEY is not configured",
-            }), 500
+            }, status_code=500)
 
         project_id = str(data.get("project_id") or "").strip()
         if not project_id:
-            return jsonify({"success": False, "error": "project_id is required"}), 400
+            return JSONResponse({"success": False, "error": "project_id is required"}, status_code=400)
 
         project = ProjectManager.get_project(project_id)
         if project is None:
-            return jsonify({"success": False, "error": "Project not found"}), 404
+            return JSONResponse({"success": False, "error": "Project not found"}, status_code=404)
 
         force = data.get("force", False)
         if not isinstance(force, bool):
-            return jsonify({
+            return JSONResponse({
                 "success": False,
                 "error": "force must be a JSON boolean",
-            }), 400
+            }, status_code=400)
 
         if project.status == ProjectStatus.CREATED or not project.ontology or not project.ontology.get("entity_types"):
-            return jsonify({
+            return JSONResponse({
                 "success": False,
                 "error": "Generate the ontology before building the graph.",
-            }), 400
+            }, status_code=400)
 
         resume = None
         if project.status == ProjectStatus.GRAPH_BUILDING:
@@ -375,12 +379,12 @@ def _build_graph_impl(data: dict):
                 )
                 ProjectManager.save_project(project)
                 if not force:
-                    return jsonify({
+                    return JSONResponse({
                         "success": False,
                         "error": project.error,
                         "task_id": project.graph_build_task_id,
                         "recoverable": True,
-                    }), 409
+                    }, status_code=409)
 
         if (
             project.status == ProjectStatus.GRAPH_COMPLETED
@@ -393,26 +397,26 @@ def _build_graph_impl(data: dict):
         chunk_size = data.get("chunk_size", project.chunk_size or Config.DEFAULT_CHUNK_SIZE)
         chunk_overlap = data.get("chunk_overlap", project.chunk_overlap or Config.DEFAULT_CHUNK_OVERLAP)
         if not isinstance(chunk_size, int) or chunk_size <= 0:
-            return jsonify({"success": False, "error": "chunk_size must be a positive integer"}), 400
+            return JSONResponse({"success": False, "error": "chunk_size must be a positive integer"}, status_code=400)
         if (
             not isinstance(chunk_overlap, int)
             or chunk_overlap < 0
             or chunk_overlap >= chunk_size
         ):
-            return jsonify({
+            return JSONResponse({
                 "success": False,
                 "error": "chunk_overlap must satisfy 0 <= chunk_overlap < chunk_size",
-            }), 400
+            }, status_code=400)
 
         project.chunk_size = chunk_size
         project.chunk_overlap = chunk_overlap
 
         text = ProjectManager.get_extracted_text(project_id)
         if not text:
-            return jsonify({
+            return JSONResponse({
                 "success": False,
                 "error": "Extracted text not found for project.",
-            }), 400
+            }, status_code=400)
 
         ontology = project.ontology
 
@@ -525,7 +529,7 @@ def _build_graph_impl(data: dict):
         thread = threading.Thread(target=build_task, daemon=True)
         thread.start()
 
-        return jsonify({
+        return {
             "success": True,
             "data": {
                 "project_id": project_id,
@@ -533,44 +537,44 @@ def _build_graph_impl(data: dict):
                 "resumed": resume is not None,
                 "message": f"Graph build task started ({task_id}).",
             },
-        }), 202
+        }
 
     except GraphInUseError as e:
-        return jsonify({"success": False, "error": str(e)}), 409
+        return JSONResponse({"success": False, "error": str(e)}, status_code=409)
     except Exception:
         logger.exception("Could not start the graph build")
-        return jsonify({
+        return JSONResponse({
             "success": False,
             "error": "The graph build could not be started; check the server logs",
-        }), 500
+        }, status_code=500)
 
 
-@graph_bp.get("/build/status/<task_id>")
-@graph_bp.get("/task/<task_id>")
+@router.get("/build/status/{task_id}")
+@router.get("/task/{task_id}")
 def get_build_status(task_id: str):
     """Return the progress/result of a graph build task."""
     task = task_manager.get(task_id)
     if task is None:
-        return jsonify({"success": False, "error": "Task not found"}), 404
-    return jsonify({"success": True, "data": task.to_dict()})
+        return JSONResponse({"success": False, "error": "Task not found"}, status_code=404)
+    return {"success": True, "data": task.to_dict()}
 
 
-@graph_bp.get("/data/<project_id>")
-def get_graph_data(project_id: str):
+@router.get("/data/{project_id}")
+def get_graph_data(project_id: str, fresh: str | None = None):
     """Return a project's entity-relation graph, read live from Zep so knowledge added during a meeting shows up.
 
     Only project ids are accepted: a bare Zep graph_id could name any graph on the account.
     """
     project = ProjectManager.get_project(project_id)
     if project is None:
-        return jsonify({"success": False, "error": "Project not found"}), 404
+        return JSONResponse({"success": False, "error": "Project not found"}, status_code=404)
     builder = GraphBuilderService(api_key=Config.ZEP_API_KEY) if Config.ZEP_API_KEY else None
-    graph, live = load_project_graph(project, builder, fresh=request.args.get("fresh") == "1")
+    graph, live = load_project_graph(project, builder, fresh=fresh == "1")
     if graph is None:
-        return jsonify({"success": False, "error": "Graph not built yet"}), 404
+        return JSONResponse({"success": False, "error": "Graph not built yet"}, status_code=404)
     nodes = graph.get("nodes", [])
     edges = graph.get("edges", [])
-    return jsonify({
+    return {
         "success": True,
         "data": {
             "graph_id": graph.get("graph_id") or project.graph_id,
@@ -580,4 +584,4 @@ def get_graph_data(project_id: str):
             "edge_count": len(edges),
             "live": live,
         },
-    })
+    }

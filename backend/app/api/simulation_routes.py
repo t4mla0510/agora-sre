@@ -11,7 +11,8 @@ import sqlite3
 import tempfile
 import threading
 
-from flask import Blueprint, jsonify, request
+from fastapi import APIRouter, File, Form, UploadFile
+from fastapi.responses import JSONResponse
 
 from app.api.graph_routes import _skip_reason, allowed_file
 from app.config import Config
@@ -40,12 +41,12 @@ from app.services.simulation_continuation import (
 from app.services.text_processor import clean_text
 from app.services.simulation_runner import SimulationRunError, SimulationRunner
 from app.utils.logger import get_logger
-from app.utils.request_body import json_object_body
+from app.utils.request_body import JSON_BODY, JsonObject, QueryInt
 from app.utils.timestamps import utc_now_iso
 
 logger = get_logger(__name__)
 
-simulation_bp = Blueprint("simulation", __name__, url_prefix="/api/simulation")
+router = APIRouter(prefix="/api/simulation", tags=["simulation"])
 
 # Statuses whose config is considered prepared once config_generated is set.
 PREPARED_STATUSES = frozenset({
@@ -62,30 +63,33 @@ _EDITABLE_ROUND_KEYS = (
 _EDITABLE_EVENT_KEYS = ("initial_posts", "hot_topics", "narrative_direction")
 
 
-@simulation_bp.post("/create")
-def create_simulation():
+@router.post("/create", status_code=201, openapi_extra=JSON_BODY)
+def create_simulation(data: JsonObject):
     """Create a new simulation session bound to a project (and its graph).
 
     Body: {"project_id": "proj_...", "simulation_requirement": optional brief, else the project's}.
     The simulation always uses the project's own graph; a graph_id in the body is ignored, so a
     simulation can never read or write another project's graph.
     """
-    data = json_object_body()
     project_id = str(data.get("project_id") or "").strip()
     if not project_id:
-        return jsonify({"success": False, "error": "project_id is required"}), 400
+        return JSONResponse({"success": False, "error": "project_id is required"}, status_code=400)
 
     project = ProjectManager.get_project(project_id)
     if project is None:
-        return jsonify({"success": False, "error": "Project not found"}), 404
+        return JSONResponse({"success": False, "error": "Project not found"}, status_code=404)
 
     state = new_simulation(project_id, data.get("simulation_requirement"))
     logger.info("Created simulation %s for project %s", state.simulation_id, project_id)
-    return jsonify({"success": True, "data": state.to_dict()}), 201
+    return {"success": True, "data": state.to_dict()}
 
 
-@simulation_bp.post("/<sim_id>/continue")
-def continue_simulation_route(sim_id: str):
+@router.post("/{sim_id}/continue", status_code=201)
+def continue_simulation_route(
+    sim_id: str,
+    simulation_requirement: str | None = Form(None),
+    files: list[UploadFile] | None = File(None),
+):
     """Start a new simulation that continues a finished one, with an optional new brief and added documents.
 
     Multipart form: simulation_requirement (optional) and files (optional). The new simulation keeps the
@@ -93,9 +97,9 @@ def continue_simulation_route(sim_id: str):
     """
     parent = SimulationManager.get_simulation(sim_id) if SimulationManager.is_valid_simulation_id(sim_id) else None
     if parent is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
 
-    uploads = [f for f in request.files.getlist("files") if f and f.filename]
+    uploads = [f for f in (files or []) if f and f.filename]
     staging = tempfile.mkdtemp(prefix="agora_upload_")
     try:
         documents, skipped = [], []
@@ -104,7 +108,8 @@ def continue_simulation_route(sim_id: str):
                 skipped.append({"filename": upload.filename, "reason": "Unsupported file type."})
                 continue
             path = os.path.join(staging, f"{index}{os.path.splitext(upload.filename)[1].lower()}")
-            upload.save(path)
+            with open(path, "wb") as target:
+                shutil.copyfileobj(upload.file, target)
             try:
                 text = clean_text(parse_document(path).text)
             except DocumentParserError as error:
@@ -115,39 +120,39 @@ def continue_simulation_route(sim_id: str):
                 continue
             documents.append({"filename": upload.filename, "path": path, "size": os.path.getsize(path), "text": text})
         if uploads and not documents:
-            return jsonify({"success": False, "error": "No supported documents could be processed.",
-                            "data": {"skipped_files": skipped}}), 400
+            return JSONResponse({"success": False, "error": "No supported documents could be processed.",
+                            "data": {"skipped_files": skipped}}, status_code=400)
         try:
-            child = continue_simulation(sim_id, request.form.get("simulation_requirement"), documents)
+            child = continue_simulation(sim_id, simulation_requirement, documents)
         except ContinuationError as error:
-            return jsonify({"success": False, "error": str(error)}), 409
+            return JSONResponse({"success": False, "error": str(error)}, status_code=409)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
     data = child.to_dict()
     data["skipped_files"] = skipped
-    return jsonify({"success": True, "data": data}), 201
+    return {"success": True, "data": data}
 
 
-@simulation_bp.get("/list")
+@router.get("/list")
 def list_simulations():
     """List persisted simulations, newest first."""
     for sim in SimulationManager.list_simulations():
         if sim.status == SimulationStatus.RUNNING:
             SimulationRunner.reconcile(sim.simulation_id)
     sims = SimulationManager.list_simulations()
-    return jsonify({"success": True, "data": [s.to_dict() for s in sims]})
+    return {"success": True, "data": [s.to_dict() for s in sims]}
 
 
-@simulation_bp.get("/<sim_id>")
+@router.get("/{sim_id}")
 def get_simulation(sim_id: str):
     """Return a simulation's state plus whether its config/profiles are ready."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
 
     state = SimulationManager.get_simulation(sim_id)
     if state is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
     if state.status == SimulationStatus.RUNNING:
         SimulationRunner.reconcile(sim_id)
         state = SimulationManager.get_simulation(sim_id)
@@ -155,7 +160,7 @@ def get_simulation(sim_id: str):
     data = state.to_dict()
     data["has_config"] = SimulationManager.get_config(sim_id) is not None
     data["has_profiles"] = state.profiles_generated
-    return jsonify({"success": True, "data": data})
+    return {"success": True, "data": data}
 
 
 def _prepare_task(sim_id: str, task_id: str) -> None:
@@ -207,48 +212,49 @@ def _prepare_task(sim_id: str, task_id: str) -> None:
                 SimulationManager.save_simulation(state)
 
 
-@simulation_bp.post("/prepare")
-def prepare_simulation():
+@router.post(
+    "/prepare", status_code=202, responses={200: {"description": "Already prepared"}}, openapi_extra=JSON_BODY
+)
+def prepare_simulation(data: JsonObject):
     """Kick off async personalization of the 3 personas + config generation.
 
     Body: {"simulation_id": "sim_..."}. Idempotent: returns the in-flight task if
     one is active, or 'already_prepared' if the config is ready. Poll progress via
     POST /api/simulation/prepare/status.
     """
-    data = json_object_body()
     sim_id = str(data.get("simulation_id") or "").strip()
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 400
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=400)
 
     with SimulationManager.sim_lock(sim_id):
         state = SimulationManager.get_simulation(sim_id)
         if state is None:
-            return jsonify({"success": False, "error": "Simulation not found"}), 404
+            return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
 
         if state.status == SimulationStatus.READY and state.config_generated:
-            return jsonify({"success": True, "data": {
+            return JSONResponse({"success": True, "data": {
                 "simulation_id": sim_id,
                 "task_id": state.prepare_task_id,
                 "already_prepared": True,
                 "status": state.status.value,
-            }}), 200
+            }}, status_code=200)
 
         if state.status == SimulationStatus.PREPARING and task_manager.is_active(
             state.prepare_task_id
         ):
-            return jsonify({"success": True, "data": {
+            return {"success": True, "data": {
                 "simulation_id": sim_id,
                 "task_id": state.prepare_task_id,
                 "already_prepared": False,
                 "reused": True,
                 "status": state.status.value,
-            }}), 202
+            }}
 
         # Preparing again would overwrite the personas and config a meeting already used.
         if state.status in (SimulationStatus.RUNNING, SimulationStatus.COMPLETED, SimulationStatus.STOPPED) or (
             state.status == SimulationStatus.FAILED and state.generation_stage != "failed"
         ):
-            return jsonify({"success": False, "error": "This simulation has already run and cannot be prepared again"}), 409
+            return JSONResponse({"success": False, "error": "This simulation has already run and cannot be prepared again"}, status_code=409)
 
         task = task_manager.create("simulation_prepare")
         state.status = SimulationStatus.PREPARING
@@ -258,12 +264,12 @@ def prepare_simulation():
         SimulationManager.save_simulation(state)
 
     threading.Thread(target=_prepare_task, args=(sim_id, task.task_id), daemon=True).start()
-    return jsonify({"success": True, "data": {
+    return {"success": True, "data": {
         "simulation_id": sim_id,
         "task_id": task.task_id,
         "already_prepared": False,
         "status": SimulationStatus.PREPARING.value,
-    }}), 202
+    }}
 
 
 def _prepared_info(state: SimulationState) -> dict | None:
@@ -291,19 +297,18 @@ def _prepared_info(state: SimulationState) -> dict | None:
     }
 
 
-@simulation_bp.post("/prepare/status")
-def prepare_status():
+@router.post("/prepare/status", openapi_extra=JSON_BODY)
+def prepare_status(data: JsonObject):
     """Poll preparation progress by simulation_id and/or task_id.
 
     Statuses: "ready" (with prepare_info), the task's own status while it exists,
     "failed", "interrupted" (preparing but the task is gone, e.g. after a restart)
     or "not_started".
     """
-    data = json_object_body()
     simulation_id = str(data.get("simulation_id") or "").strip()
     task_id = str(data.get("task_id") or "").strip()
     if not simulation_id and not task_id:
-        return jsonify({"success": False, "error": "simulation_id or task_id is required"}), 400
+        return JSONResponse({"success": False, "error": "simulation_id or task_id is required"}, status_code=400)
 
     state = None
     if simulation_id and SimulationManager.is_valid_simulation_id(simulation_id):
@@ -311,27 +316,27 @@ def prepare_status():
             state = SimulationManager.get_simulation(simulation_id)
             prepare_info = _prepared_info(state) if state else None
         if prepare_info is not None:
-            return jsonify({"success": True, "data": {
+            return {"success": True, "data": {
                 "simulation_id": simulation_id,
                 "status": "ready",
                 "progress": 100,
                 "already_prepared": True,
                 "generation_stage": state.generation_stage,
                 "prepare_info": prepare_info,
-            }})
+            }}
 
     target_task_id = task_id or (state.prepare_task_id if state else None)
     task = task_manager.get(target_task_id) if target_task_id else None
     if task is not None:
-        return jsonify({"success": True, "data": {
+        return {"success": True, "data": {
             **task.to_dict(),
             "simulation_id": state.simulation_id if state else None,
             "generation_stage": state.generation_stage if state else None,
             "already_prepared": False,
-        }})
+        }}
 
     if state is None:
-        return jsonify({"success": False, "error": "Task or simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Task or simulation not found"}, status_code=404)
 
     base = {
         "simulation_id": state.simulation_id,
@@ -345,31 +350,31 @@ def prepare_status():
         status = {**base, "status": "interrupted", "recoverable": True}
     else:
         status = {**base, "status": "not_started"}
-    return jsonify({"success": True, "data": status})
+    return {"success": True, "data": status}
 
 
-@simulation_bp.get("/<sim_id>/profiles")
+@router.get("/{sim_id}/profiles")
 def get_simulation_profiles(sim_id: str):
     """Return the generated agent profiles, or 404 if not generated yet."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     profiles = SimulationManager.get_profiles(sim_id)
     if profiles is None:
-        return jsonify({"success": False, "error": "Profiles not generated yet"}), 404
-    return jsonify({"success": True, "data": profiles})
+        return JSONResponse({"success": False, "error": "Profiles not generated yet"}, status_code=404)
+    return {"success": True, "data": profiles}
 
 
-@simulation_bp.get("/<sim_id>/profiles/realtime")
+@router.get("/{sim_id}/profiles/realtime")
 def get_simulation_profiles_realtime(sim_id: str):
     """Return profile-generation progress plus whatever profiles exist so far."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     state = SimulationManager.get_simulation(sim_id)
     if state is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
 
     profiles = SimulationManager.get_profiles(sim_id) or []
-    return jsonify({"success": True, "data": {
+    return {"success": True, "data": {
         "simulation_id": sim_id,
         "status": state.status.value,
         "generation_stage": state.generation_stage,
@@ -381,55 +386,54 @@ def get_simulation_profiles_realtime(sim_id: str):
         "error": state.error,
         "profiles": profiles,
         "count": len(profiles),
-    }})
+    }}
 
 
-@simulation_bp.post("/<sim_id>/profiles/custom")
-def add_custom_profile(sim_id: str):
+@router.post("/{sim_id}/profiles/custom", status_code=201, openapi_extra=JSON_BODY)
+def add_custom_profile(sim_id: str, data: JsonObject):
     """Generate a persona for a user-defined role and append it to the roster.
 
     Body: {"role_category": "Customer", "BA", "Domain Expert" or a new category, "custom_role": str, "focus": str}.
     """
     if not SimulationManager.is_valid_simulation_id(sim_id) or SimulationManager.get_simulation(sim_id) is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
-    data = json_object_body()
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
     try:
         profile = generate_custom_profile(
             sim_id, data.get("role_category"), data.get("custom_role"), data.get("focus")
         )
     except RosterLockedError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 409
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=409)
     except PersonaGenerationError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 502
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=502)
     except ValueError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 400
-    return jsonify({"success": True, "data": profile}), 201
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=400)
+    return {"success": True, "data": profile}
 
 
-@simulation_bp.get("/<sim_id>/config")
+@router.get("/{sim_id}/config")
 def get_simulation_config(sim_id: str):
     """Return the generated simulation config."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
 
     config = SimulationManager.get_config(sim_id)
     if config is None:
-        return jsonify({"success": False, "error": "Simulation config not found"}), 404
-    return jsonify({"success": True, "data": config})
+        return JSONResponse({"success": False, "error": "Simulation config not found"}, status_code=404)
+    return {"success": True, "data": config}
 
 
-@simulation_bp.get("/<sim_id>/config/realtime")
+@router.get("/{sim_id}/config/realtime")
 def get_simulation_config_realtime(sim_id: str):
     """Return state plus whatever config is on disk, for polling during generation.
 
     A missing or half-written config file yields config=None instead of an error.
     """
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
 
     state = SimulationManager.get_simulation(sim_id)
     if state is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
 
     config_path = SimulationManager._get_config_path(sim_id)
     file_exists = os.path.exists(config_path)
@@ -452,7 +456,7 @@ def get_simulation_config_realtime(sim_id: str):
             "generated_at": config.get("generated_at"),
         }
 
-    return jsonify({"success": True, "data": {
+    return {"success": True, "data": {
         "simulation_id": sim_id,
         "file_exists": file_exists,
         "file_modified_at": file_modified_at,
@@ -471,19 +475,19 @@ def get_simulation_config_realtime(sim_id: str):
             "max": Config.SIMULATION_MAX_ROUNDS,
         },
         "summary": summary,
-    }})
+    }}
 
 
-@simulation_bp.put("/<sim_id>/config")
-def update_simulation_config(sim_id: str):
+@router.put("/{sim_id}/config", openapi_extra=JSON_BODY)
+def update_simulation_config(sim_id: str, data: JsonObject):
     """Save user edits to a prepared simulation config while holding the simulation's lock."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     with SimulationManager.sim_lock(sim_id):
-        return _apply_config_edits(sim_id)
+        return _apply_config_edits(sim_id, data)
 
 
-def _apply_config_edits(sim_id: str):
+def _apply_config_edits(sim_id: str, body: dict):
     """Save user edits to a prepared simulation config (seed script, rounds...).
 
     Only allowed while the simulation is READY. Merges the editable round/event
@@ -492,18 +496,17 @@ def _apply_config_edits(sim_id: str):
     """
     state = SimulationManager.get_simulation(sim_id)
     if state is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
     if state.status != SimulationStatus.READY:
-        return jsonify({
+        return JSONResponse({
             "success": False,
             "error": "Config can only be edited while the simulation is ready.",
-        }), 409
+        }, status_code=409)
 
     existing = SimulationManager.get_config(sim_id)
     if existing is None:
-        return jsonify({"success": False, "error": "Simulation config not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation config not found"}, status_code=404)
 
-    body = json_object_body()
     merged = dict(existing)
 
     if isinstance(body.get("round_config"), dict):
@@ -522,102 +525,98 @@ def _apply_config_edits(sim_id: str):
 
     type_error = config_type_error(merged)
     if type_error:
-        return jsonify({"success": False, "error": type_error}), 400
+        return JSONResponse({"success": False, "error": type_error}, status_code=400)
     recommended_rounds = merged["round_config"]["recommended_rounds"]
     lo, hi = Config.SIMULATION_MIN_ROUNDS, Config.SIMULATION_MAX_ROUNDS
     if not (lo <= recommended_rounds <= hi):
-        return jsonify({
+        return JSONResponse({
             "success": False,
             "error": f"recommended_rounds must be between {lo} and {hi}",
-        }), 400
+        }, status_code=400)
 
     # Validate the full structure by rebuilding the typed model.
     try:
         params = SimulationParameters.from_dict(merged)
     except (KeyError, TypeError, ValueError) as exc:
-        return jsonify({"success": False, "error": f"Invalid config: {exc}"}), 400
+        return JSONResponse({"success": False, "error": f"Invalid config: {exc}"}, status_code=400)
 
     params.updated_at = utc_now_iso()
     config_dict = params.to_dict()
     SimulationManager.save_config(sim_id, config_dict)
     logger.info("Updated config for simulation %s", sim_id)
-    return jsonify({"success": True, "data": config_dict})
+    return {"success": True, "data": config_dict}
 
 
-@simulation_bp.post("/start")
-def start_simulation():
+@router.post("/start", status_code=202, openapi_extra=JSON_BODY)
+def start_simulation(data: JsonObject):
     """Start the meeting in its own process; recommended_rounds overrides the estimate, enable_graph_memory_update defaults to on, force stops a previous run first."""
-    data = json_object_body()
     sim_id = str(data.get("simulation_id") or "").strip()
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "A valid simulation_id is required"}), 400
+        return JSONResponse({"success": False, "error": "A valid simulation_id is required"}, status_code=400)
     graph_memory = data.get("enable_graph_memory_update")
     if graph_memory is not None and not isinstance(graph_memory, bool):
-        return jsonify({"success": False, "error": "enable_graph_memory_update must be a JSON boolean"}), 400
+        return JSONResponse({"success": False, "error": "enable_graph_memory_update must be a JSON boolean"}, status_code=400)
     force = data.get("force", False)
     if not isinstance(force, bool):
-        return jsonify({"success": False, "error": "force must be a JSON boolean"}), 400
+        return JSONResponse({"success": False, "error": "force must be a JSON boolean"}, status_code=400)
     try:
         run = SimulationRunner.start(sim_id, data.get("recommended_rounds"), enable_graph_memory_update=graph_memory, force=force)
     except SimulationRunError as exc:
         message = str(exc)
         status = 404 if message == "Simulation not found" else 409 if "already running" in message or "still stopping" in message else 400
-        return jsonify({"success": False, "error": str(exc)}), status
-    return jsonify({"success": True, "data": run.to_dict()}), 202
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=status)
+    return {"success": True, "data": run.to_dict()}
 
 
-@simulation_bp.post("/stop")
-def stop_simulation():
+@router.post("/stop", status_code=202, openapi_extra=JSON_BODY)
+def stop_simulation(data: JsonObject):
     """Ask a running meeting to stop after the current turn; it is killed if the grace period passes."""
-    data = json_object_body()
     sim_id = str(data.get("simulation_id") or "").strip()
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     if SimulationManager.get_simulation(sim_id) is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
     if not SimulationRunner.stop(sim_id):
-        return jsonify({"success": False, "error": "Simulation is not running"}), 409
-    return jsonify({"success": True, "data": {"simulation_id": sim_id, "stopping": True}}), 202
+        return JSONResponse({"success": False, "error": "Simulation is not running"}, status_code=409)
+    return {"success": True, "data": {"simulation_id": sim_id, "stopping": True}}
 
 
-@simulation_bp.post("/env-status")
-def get_env_status():
+@router.post("/env-status", openapi_extra=JSON_BODY)
+def get_env_status(data: JsonObject):
     """Whether the OASIS environment of the simulation in the JSON body is still open for commands."""
-    data = json_object_body()
     sim_id = str(data.get("simulation_id") or "").strip()
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     if SimulationManager.get_simulation(sim_id) is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
     status = SimulationRunner.env_status(sim_id)
     message = "Environment is open for commands" if status["env_alive"] else "Environment is not running"
-    return jsonify({"success": True, "data": {"simulation_id": sim_id, **status, "message": message}})
+    return {"success": True, "data": {"simulation_id": sim_id, **status, "message": message}}
 
 
-@simulation_bp.post("/close-env")
-def close_simulation_env():
+@router.post("/close-env", openapi_extra=JSON_BODY)
+def close_simulation_env(data: JsonObject):
     """Close the OASIS environment a finished meeting kept open so its process exits; unlike stop it never ends a running meeting."""
-    data = json_object_body()
     sim_id = str(data.get("simulation_id") or "").strip()
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     if SimulationManager.get_simulation(sim_id) is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
     timeout = data.get("timeout", 30)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 300:
-        return jsonify({"success": False, "error": "timeout must be a number of seconds between 1 and 300"}), 400
+        return JSONResponse({"success": False, "error": "timeout must be a number of seconds between 1 and 300"}, status_code=400)
     result = SimulationRunner.close_env(sim_id, timeout=float(timeout))
-    return jsonify({"success": True, "data": {"simulation_id": sim_id, **result}})
+    return {"success": True, "data": {"simulation_id": sim_id, **result}}
 
 
-@simulation_bp.get("/<sim_id>/run-status")
+@router.get("/{sim_id}/run-status")
 def get_run_status(sim_id: str):
     """Latest run progress — status, current round, speaker and counts — for monitoring a run."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     status = SimulationRunner.get_run_status(sim_id)
     if status is None:
-        return jsonify({"success": False, "error": "No run found for this simulation"}), 404
+        return JSONResponse({"success": False, "error": "No run found for this simulation"}, status_code=404)
     reqs = status.get("requirements", 0)
     confirmed = status.get("confirmed", 0)
     status["consensus_index"] = round(confirmed / max(1, reqs), 2) if reqs > 0 else 0.0
@@ -626,56 +625,62 @@ def get_run_status(sim_id: str):
         count = (saved.get("stats") or {}).get("open_item_count")
         if type(count) is int:
             status["open_item_count"] = count
-    return jsonify({"success": True, "data": status})
+    return {"success": True, "data": status}
 
 
-@simulation_bp.get("/<sim_id>/run-status/detail")
-def get_run_status_detail(sim_id: str):
+@router.get("/{sim_id}/run-status/detail")
+def get_run_status_detail(sim_id: str, after_rowid: QueryInt = 0, limit: QueryInt = 200):
     """Meeting utterances after the after_rowid cursor, oldest first, each with its round, time and closing flag."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
-    after_rowid = request.args.get("after_rowid", default=0, type=int)
-    limit = min(max(request.args.get("limit", default=200, type=int), 1), 1000)
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
+    after_rowid = after_rowid or 0
+    limit = min(max(limit if limit is not None else 200, 1), 1000)
     store = RunStore(SimulationManager.sim_dir(sim_id))
     utterances = fetch_utterances(store.db_path, after_rowid, limit=limit)
     details = store.utterance_details()
-    return jsonify({"success": True, "data": {
+    return {"success": True, "data": {
         "simulation_id": sim_id,
         "utterances": [{**u.to_dict(), **details.get(u.rowid, {})} for u in utterances],
         "next_rowid": utterances[-1].rowid if utterances else after_rowid,
-    }})
+    }}
 
 
-@simulation_bp.get("/<sim_id>/requirements")
+@router.get("/{sim_id}/requirements")
 def get_simulation_requirements(sim_id: str):
     """Return the normalized canonical requirement set, or 404 if not normalized yet."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     if SimulationManager.get_simulation(sim_id) is None:
-        return jsonify({"success": False, "error": "Simulation not found"}), 404
+        return JSONResponse({"success": False, "error": "Simulation not found"}, status_code=404)
     store = RunStore(SimulationManager.sim_dir(sim_id))
     requirements = store.load_requirements()
     if requirements is None:
-        return jsonify({"success": False, "error": "Requirements not normalized yet"}), 404
+        return JSONResponse({"success": False, "error": "Requirements not normalized yet"}, status_code=404)
     canonical_fields = {"id", "thread_id", "status", "kind", "statement"}
     if all(isinstance(item, dict) and canonical_fields <= item.keys() for item in requirements.get("items") or []):
         requirements = requirements_with_decisions(requirements, store.db_path).to_dict()
-    return jsonify({"success": True, "data": requirements})
+    return {"success": True, "data": requirements}
 
 
-@simulation_bp.get("/<sim_id>/actions")
-def get_simulation_actions(sim_id: str):
+@router.get("/{sim_id}/actions")
+def get_simulation_actions(
+    sim_id: str,
+    role: str | None = None,
+    action: str | None = None,
+    limit: QueryInt = 200,
+    offset: QueryInt = 0,
+):
     """Query OASIS trace action history with optional filters for role and action."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     store = RunStore(SimulationManager.sim_dir(sim_id))
     if not os.path.exists(store.db_path):
-        return jsonify({"success": True, "data": {"simulation_id": sim_id, "actions": [], "total": 0}})
+        return {"success": True, "data": {"simulation_id": sim_id, "actions": [], "total": 0}}
 
-    role_filter = request.args.get("role", type=str)
-    action_filter = request.args.get("action", type=str)
-    limit = min(max(request.args.get("limit", default=200, type=int), 1), 1000)
-    offset = max(request.args.get("offset", default=0, type=int), 0)
+    role_filter = role
+    action_filter = action
+    limit = min(max(limit if limit is not None else 200, 1), 1000)
+    offset = max(offset or 0, 0)
 
     joins = "FROM trace t LEFT JOIN user u ON u.user_id = t.user_id WHERE 1=1"
     params = []
@@ -710,7 +715,7 @@ def get_simulation_actions(sim_id: str):
                 "created_at": created_at,
             })
 
-    return jsonify({
+    return {
         "success": True,
         "data": {
             "simulation_id": sim_id,
@@ -719,20 +724,20 @@ def get_simulation_actions(sim_id: str):
             "limit": limit,
             "offset": offset,
         }
-    })
+    }
 
 
-@simulation_bp.get("/<sim_id>/posts")
-def get_simulation_posts(sim_id: str):
+@router.get("/{sim_id}/posts")
+def get_simulation_posts(sim_id: str, limit: QueryInt = 200, offset: QueryInt = 0):
     """Direct query of post table from meeting SQLite database."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     store = RunStore(SimulationManager.sim_dir(sim_id))
     if not os.path.exists(store.db_path):
-        return jsonify({"success": True, "data": {"simulation_id": sim_id, "posts": [], "total": 0}})
+        return {"success": True, "data": {"simulation_id": sim_id, "posts": [], "total": 0}}
 
-    limit = min(max(request.args.get("limit", default=200, type=int), 1), 1000)
-    offset = max(request.args.get("offset", default=0, type=int), 0)
+    limit = min(max(limit if limit is not None else 200, 1), 1000)
+    offset = max(offset or 0, 0)
 
     posts = []
     with closing(sqlite3.connect(f"file:{store.db_path}?mode=ro", uri=True)) as conn:
@@ -753,7 +758,7 @@ def get_simulation_posts(sim_id: str):
                 "num_shares": r[6],
             })
 
-    return jsonify({
+    return {
         "success": True,
         "data": {
             "simulation_id": sim_id,
@@ -762,21 +767,22 @@ def get_simulation_posts(sim_id: str):
             "limit": limit,
             "offset": offset,
         }
-    })
+    }
 
 
-@simulation_bp.get("/<sim_id>/comments")
-def get_simulation_comments(sim_id: str):
+@router.get("/{sim_id}/comments")
+def get_simulation_comments(
+    sim_id: str, limit: QueryInt = 200, offset: QueryInt = 0, post_id: QueryInt = None
+):
     """Direct query of comment table from meeting SQLite database."""
     if not SimulationManager.is_valid_simulation_id(sim_id):
-        return jsonify({"success": False, "error": "Invalid simulation ID"}), 404
+        return JSONResponse({"success": False, "error": "Invalid simulation ID"}, status_code=404)
     store = RunStore(SimulationManager.sim_dir(sim_id))
     if not os.path.exists(store.db_path):
-        return jsonify({"success": True, "data": {"simulation_id": sim_id, "comments": [], "total": 0}})
+        return {"success": True, "data": {"simulation_id": sim_id, "comments": [], "total": 0}}
 
-    limit = min(max(request.args.get("limit", default=200, type=int), 1), 1000)
-    offset = max(request.args.get("offset", default=0, type=int), 0)
-    post_id = request.args.get("post_id", type=int)
+    limit = min(max(limit if limit is not None else 200, 1), 1000)
+    offset = max(offset or 0, 0)
 
     where = "WHERE post_id = ?" if post_id is not None else ""
     params = [post_id] if post_id is not None else []
@@ -798,7 +804,7 @@ def get_simulation_comments(sim_id: str):
                 "created_at": r[4],
             })
 
-    return jsonify({
+    return {
         "success": True,
         "data": {
             "simulation_id": sim_id,
@@ -807,4 +813,4 @@ def get_simulation_comments(sim_id: str):
             "limit": limit,
             "offset": offset,
         }
-    })
+    }
