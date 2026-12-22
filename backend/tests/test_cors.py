@@ -1,5 +1,7 @@
 """The API answers cross-origin browser requests only from the configured frontend."""
 
+from fastapi.testclient import TestClient
+
 from app import create_app
 
 
@@ -11,7 +13,7 @@ def _preflight(client, origin):
 
 
 def test_the_frontend_origin_is_allowed_and_any_other_site_is_not():
-    client = create_app().test_client()
+    client = TestClient(create_app())
 
     allowed = _preflight(client, "http://localhost:3000")
     assert allowed.headers.get("Access-Control-Allow-Origin") == "http://localhost:3000"

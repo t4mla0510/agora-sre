@@ -14,7 +14,7 @@
   <a href="https://github.com/t4mla0510/agora-sre/releases/latest"><img src="https://img.shields.io/github/v/release/t4mla0510/agora-sre?label=Release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-10B981" alt="Apache 2.0"></a>
   <img src="https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white" alt="Python 3.11">
-  <img src="https://img.shields.io/badge/Flask-3.1.3-000000?logo=flask&logoColor=white" alt="Flask 3.1.3">
+  <img src="https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white" alt="FastAPI">
   <img src="https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white" alt="Next.js 16">
   <img src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white" alt="Docker Compose">
 </p>
@@ -55,7 +55,7 @@ Both setups require Git and Docker Compose 2.23.1 or newer.
 | Setup | How it runs | Additional tools |
 | --- | --- | --- |
 | **[Docker](#docker) (recommended)** | Docker runs the entire application. | None |
-| [Local Development](#local-development) | Run Next.js and Flask locally. Docker runs MongoDB, PlantUML and draw.io. | Python 3.11, [uv](https://docs.astral.sh/uv/), Node.js 20.12+ and npm |
+| [Local Development](#local-development) | Run Next.js and FastAPI locally. Docker runs MongoDB, PlantUML and draw.io. | Python 3.11, [uv](https://docs.astral.sh/uv/), Node.js 20.12+ and npm |
 
 ### 1. Clone the repository
 
